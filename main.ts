@@ -366,11 +366,12 @@ function dfs1(cube, tw, fl, sl, depth, d1, D, prevFace) {
  * 12, so the shallowest phase-1 states (with the loosest phase-2 limit) are
  * tried first.
  */
-function searchTotal(cube, tw0, fl0, sl0, D) {
+function searchTotal(cube, tw0, fl0, sl0, D, d1min, d1max) {
   foundSeq = null;
   const h1root = h1(tw0, fl0, sl0);
-  const d1max = Math.min(12, D);
-  for (let d1 = h1root; d1 <= d1max; d1++) {
+  const lo = Math.max(h1root, d1min);
+  const hi = Math.min(d1max, D);
+  for (let d1 = lo; d1 <= hi; d1++) {
     seq = [];
     if (dfs1(cube, tw0, fl0, sl0, 0, d1, D, -1)) return foundSeq;
     if (aborted) return null;
@@ -378,35 +379,55 @@ function searchTotal(cube, tw0, fl0, sl0, D) {
   return null;
 }
 
-// Node budgets (tuned on the practice set; see NOTES in the repository).
-const PHASE_A_CAP = 3000000;   // per attempt while looking for a first solution
-const PHASE_B_CAP = 30000000;  // per attempt while shortening a solution
+// Node budgets (tuned on the practice set). All limits are node counts, never
+// clock readings, so the output is fully deterministic. `nodes` is cumulative
+// over the whole set; TOTAL_NODES caps the set's total work so the run stays
+// inside the 60 s wall with margin on a slower grader CPU.
+//
+// Why there is a deep pass: a two-phase search with phase-1 depth capped at 12
+// provably misses shorter solutions. Measured on the practice set, the complete
+// search at depth <= 12 finds no solution under 21 moves for i004, yet a
+// 20-move solution exists whose phase-1 part is 13 moves deep; the same holds
+// for i003, i005, i006 and i009 (each one move shorter at depth 13). A
+// depth-13 search costs ~15-80M nodes per cube, so it runs only as a second
+// pass, longest solutions first, while the set-wide budget lasts.
+const PHASE_A_CAP = 3000000;    // per attempt while looking for a first solution
+const PHASE_B_CAP = 30000000;   // per attempt while shortening (phase-1 depth <= 12)
 const PER_CUBE_NODES = 60000000;
+const DEEP_CAP = 50000000;      // per attempt at phase-1 depth 13
+const DEEP_MIN = 15000000;      // smallest deep attempt worth starting
+const TOTAL_NODES = 240000000;  // set-wide cap
 
-/** Solve one cube: first a solution at length <= 22, then shorten it. */
+/** Shorten `best` with phase-1 depth at most 12: try D = best.length - 1, then
+ *  one less, until an attempt fails. Returns the (possibly improved) best. */
+function shortenD12(cube, tw0, fl0, sl0, best, start) {
+  while (best.length > 15 && nodes - start < PER_CUBE_NODES && nodes < TOTAL_NODES) {
+    nodeLimit = Math.min(nodes + PHASE_B_CAP, start + PER_CUBE_NODES, TOTAL_NODES);
+    aborted = false;
+    const s = searchTotal(cube, tw0, fl0, sl0, best.length - 1, 0, 12);
+    if (s) { best = s; continue; }
+    break; // aborted (budget) or completed with no shorter solution: keep best
+  }
+  return best;
+}
+
+/** Solve one cube: first a solution at length <= 22, then shorten it with
+ *  phase-1 depth at most 12. Returns the solution and its start coordinates. */
 function solveCube(cube) {
   const tw0 = twistOf(cube.co), fl0 = flipOf(cube.eo), sl0 = sliceOf(cube.ep);
-  nodes = 0;
+  const start = nodes;
   aborted = false;
   let best = null;
   for (let D = 22; D <= 30 && !best; D++) {
     nodeLimit = nodes + PHASE_A_CAP;
     aborted = false;
-    best = searchTotal(cube, tw0, fl0, sl0, D);
+    best = searchTotal(cube, tw0, fl0, sl0, D, 0, 12);
     if (!best && !aborted) continue; // completed, no solution at D: try longer
     if (!best && aborted) break;     // budget out before any solution
   }
-  if (!best) return [];
-  // Shorten: try D = best.length - 1, then one less, until an attempt fails.
-  while (best.length > 15 && nodes < PER_CUBE_NODES) {
-    const D = best.length - 1;
-    nodeLimit = Math.min(nodes + PHASE_B_CAP, PER_CUBE_NODES);
-    aborted = false;
-    const s = searchTotal(cube, tw0, fl0, sl0, D);
-    if (s) { best = s; continue; }
-    break; // aborted (budget) or completed with no shorter solution: keep best
-  }
-  return best;
+  if (!best) return { best: [], coords: { tw0, fl0, sl0 } };
+  best = shortenD12(cube, tw0, fl0, sl0, best, start);
+  return { best, coords: { tw0, fl0, sl0 } };
 }
 
 // ---------------------------------------------------------------------------
@@ -418,11 +439,36 @@ const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 buildMoveTables();
 buildPruningTables();
 
+nodes = 0;
+const solved = [];
 for (const id of readdirSync(I).sort()) {
   const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
   const cube = fromFacelets(facelets);
-  let moves = [];
-  if (cube !== null) moves = solveCube(cube);
-  mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), moves.map(moveName).join(' ') + '\n');
+  let best = [];
+  let coords = null;
+  if (cube !== null) {
+    const r = solveCube(cube);
+    best = r.best; coords = r.coords;
+  }
+  solved.push({ id, cube, best, coords });
+}
+
+// Deep pass: one attempt per cube at phase-1 depth exactly 13 (see the note
+// at the node budgets), longest solutions first, while the set-wide budget
+// lasts. No re-polish at depth <= 12 after a success: the depth <= 12 loop
+// already proved no solution exists at the old length minus one, so a
+// solution one shorter still cannot exist at that depth either.
+const order = solved.slice().sort((a, b) => b.best.length - a.best.length || (a.id < b.id ? -1 : 1));
+for (const c of order) {
+  if (c.coords === null || c.best.length <= 15) continue;
+  if (TOTAL_NODES - nodes < DEEP_MIN) break;
+  nodeLimit = Math.min(nodes + DEEP_CAP, TOTAL_NODES);
+  aborted = false;
+  const s = searchTotal(c.cube, c.coords.tw0, c.coords.fl0, c.coords.sl0, c.best.length - 1, 13, 13);
+  if (s) c.best = s;
+}
+
+for (const c of solved) {
+  mkdirSync(join(O, c.id), { recursive: true });
+  writeFileSync(join(O, c.id, 'solution.txt'), c.best.map(moveName).join(' ') + '\n');
 }

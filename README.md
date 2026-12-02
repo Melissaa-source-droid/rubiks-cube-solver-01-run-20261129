@@ -29,15 +29,22 @@ clock, so two runs on the same set always write the same bytes.
 
 It first finds a solution of at most 22 moves, then keeps shortening it —
 trying one move less at a time — until the shorter length is proven
-impossible or the node budget runs out.
+impossible at phase-1 depth 12 or the node budget runs out. A second pass
+then tries phase-1 depth 13, longest solutions first, while a set-wide node
+budget lasts: depth 13 is where the shorter solutions hide — a complete
+search at depth 12 finds nothing under 21 moves for some cubes, yet a
+20-move solution exists whose phase-1 part is 13 moves deep.
 
 ## Practice results
 
 On the kit's practice set (10 cubes, 16–18-move scrambles) it scores
-**662,198** (house baseline two-phase 1.0.0: 564,967), with solution lengths
-16, 20, 20, 21, 19, 20, 20, 19, 20, 20 — every one proven optimal (the search
-for one move less completes with no solution). A full run takes about 10
-seconds on one CPU, well inside the 60-second wall budget.
+**674,313** (house baseline two-phase 1.0.0: 564,967), with solution lengths
+16, 20, 19, 20, 19, 19, 20, 19, 20, 20. The lengths are optimal within
+phase-1 depth 12 (the search for one move less completes with no solution
+there); the depth-13 pass shortens three of them by one move each. Two more
+(i005 and i009) also have a one-move-shorter depth-13 solution, but reaching
+them would exceed the set-wide node budget. A full run takes about 20–25
+seconds on one CPU, inside the 60-second wall budget.
 
 ## Run it
 
