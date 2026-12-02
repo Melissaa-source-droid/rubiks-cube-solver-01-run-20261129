@@ -27,6 +27,14 @@ for phase 1; (corner permutation, slice edges) and (UD-edge permutation, slice
 edges) for phase 2. The search is budgeted by node count only, never by the
 clock, so two runs on the same set always write the same bytes.
 
+A two-phase search with phase-1 depth capped at 12 misses shorter solutions
+whose phase-1 part runs deeper, and its result depends on which faces are U/D
+and on the cube's orientation. So each cube is solved four times and the
+shortest solution wins: the cube as given, its inverse, and the cube with its
+faces relabelled by two whole-cube rotations, which choose a different pair of
+faces as U/D. After the four variants, a second pass tries one depth-13
+search per cube, longest solution first, while the set-wide node budget lasts.
+
 It first finds a solution of at most 22 moves, then keeps shortening it —
 trying one move less at a time — until the shorter length is proven
 impossible at phase-1 depth 12 or the node budget runs out. A second pass
@@ -38,13 +46,13 @@ search at depth 12 finds nothing under 21 moves for some cubes, yet a
 ## Practice results
 
 On the kit's practice set (10 cubes, 16–18-move scrambles) it scores
-**674,313** (house baseline two-phase 1.0.0: 564,967), with solution lengths
-16, 20, 19, 20, 19, 19, 20, 19, 20, 20. The lengths are optimal within
-phase-1 depth 12 (the search for one move less completes with no solution
-there); the depth-13 pass shortens three of them by one move each. Two more
-(i005 and i009) also have a one-move-shorter depth-13 solution, but reaching
-them would exceed the set-wide node budget. A full run takes about 20–25
-seconds on one CPU, inside the 60-second wall budget.
+**728,407** (house baseline two-phase 1.0.0: 564,967), with solution lengths
+16, 17, 16, 20, 17, 19, 20, 19, 20, 19. The four variants (as given, inverse,
+two relabellings) find most of the improvement: the inverse shortens i002 to
+17 moves, the x-relabelling shortens i005 to 17, the z-relabelling shortens
+i003 to 16 and i010 to 19. The depth-13 pass adds nothing further on this
+set within the node budget. Two runs write byte-identical solutions. A full
+run takes about 34 seconds on one CPU, inside the 60-second wall budget.
 
 ## Run it
 

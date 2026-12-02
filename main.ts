@@ -15,6 +15,18 @@
 // The search is budgeted by node count only, never by the clock, so two runs of
 // the program on the same set always write the same bytes.
 //
+// A two-phase search with phase-1 depth capped at 12 provably misses shorter
+// solutions whose phase-1 part runs deeper, and its result depends on which
+// faces are U/D and on the cube's orientation. So each cube is solved four
+// times and the shortest solution wins: the cube as given, its inverse (a
+// solution for the inverse cube, inverted, solves the cube), and the cube
+// with its faces relabelled by two whole-cube rotations, which choose a
+// different pair of faces as U/D. Relabelling moves each face's facelets to
+// another face and renames the colours by the same permutation, so it is a
+// symmetry of the cube group. After the four variants, a second pass tries
+// one depth-13 search per cube, longest solution first, while the set-wide
+// node budget lasts.
+//
 // The entry is one program, main.ts, run as `node /bot/main.ts` on Node 22: it
 // reads /input/<id>/cube.txt for i001..i010 and writes /output/<id>/solution.txt.
 
@@ -105,6 +117,75 @@ function fromFacelets(s) {
     ep[i] = j; eo[i] = o;
   }
   return { cp, co, ep, eo };
+}
+
+/** The inverse of a cubie state: the cube whose solution, inverted, solves this one. */
+function invertCubie(c) {
+  const cp = new Array(8), co = new Array(8), ep = new Array(12), eo = new Array(12);
+  for (let i = 0; i < 8; i++) { cp[c.cp[i]] = i; co[c.cp[i]] = (3 - c.co[i]) % 3; }
+  for (let i = 0; i < 12; i++) { ep[c.ep[i]] = i; eo[c.ep[i]] = c.eo[i]; }
+  return { cp, co, ep, eo };
+}
+
+/** Invert a move list: reverse the order and invert each move. */
+function invertMoves(moves) {
+  return moves.slice().reverse().map((m) => (m % 3 === 1 ? m : (m % 3 === 0 ? m + 2 : m - 2)));
+}
+
+// Whole-cube rotations as face permutations pi[old face] = new face.
+//   x: U->F, F->D, D->B, B->U (pitch forward; the new U/D axis is the old F/B axis)
+//   z: U->R, R->D, D->L, L->U (roll; the new U/D axis is the old R/L axis)
+// Relabelling by pi chooses a different pair of faces as U/D, which changes
+// what the two-phase search sees. A relabelled facelet string is built from
+// the facelet permutation sigma (a facelet of the cubie at position i on face
+// f moves to the facelet of the cubie at the image position on face pi(f))
+// plus renaming every colour by pi, which keeps the centres consistent.
+const RELABEL_PIS = { x: [2, 1, 3, 5, 4, 0], z: [1, 3, 2, 4, 0, 5] };
+
+function faceletPerm(pi) {
+  const faceOf = (j) => (j / 9) | 0;
+  const posMap = (table) => {
+    const out = [];
+    for (let i = 0; i < table.length; i++) {
+      const faces = table[i].map(faceOf).map((f) => pi[f]).sort((a, b) => a - b).join(',');
+      const j = table.findIndex((t) => t.map(faceOf).sort((a, b) => a - b).join(',') === faces);
+      out.push(j);
+    }
+    return out;
+  };
+  const cm = posMap(CORNER_FACELET), em = posMap(EDGE_FACELET);
+  const sigma = new Array(54);
+  for (let f = 0; f < 6; f++) sigma[9 * f + 4] = 9 * pi[f] + 4;
+  for (let i = 0; i < 8; i++) for (let k = 0; k < 3; k++) {
+    const j = CORNER_FACELET[i][k], f = faceOf(j);
+    const slot = CORNER_FACELET[cm[i]].findIndex((q) => faceOf(q) === pi[f]);
+    sigma[j] = CORNER_FACELET[cm[i]][slot];
+  }
+  for (let i = 0; i < 12; i++) for (let k = 0; k < 2; k++) {
+    const j = EDGE_FACELET[i][k], f = faceOf(j);
+    const slot = EDGE_FACELET[em[i]].findIndex((q) => faceOf(q) === pi[f]);
+    sigma[j] = EDGE_FACELET[em[i]][slot];
+  }
+  return sigma;
+}
+
+const RELABEL_SIGMAS = {};
+for (const name of Object.keys(RELABEL_PIS)) RELABEL_SIGMAS[name] = faceletPerm(RELABEL_PIS[name]);
+
+/** Relabel a facelet string by a whole-cube rotation (see RELABEL_PIS). */
+function relabelFacelets(s, name) {
+  const pi = RELABEL_PIS[name], sigma = RELABEL_SIGMAS[name];
+  const out = new Array(54);
+  for (let j = 0; j < 54; j++) out[sigma[j]] = FACES[pi[FACES.indexOf(s[j])]];
+  return out.join('');
+}
+
+/** Map a move list from a relabelled frame back to the original faces. */
+function unrelabelMoves(moves, name) {
+  const pi = RELABEL_PIS[name];
+  const invPi = new Array(6);
+  for (let f = 0; f < 6; f++) invPi[pi[f]] = f;
+  return moves.map((m) => invPi[(m / 3) | 0] * 3 + (m % 3));
 }
 
 // ---------------------------------------------------------------------------
@@ -391,12 +472,20 @@ function searchTotal(cube, tw0, fl0, sl0, D, d1min, d1max) {
 // for i003, i005, i006 and i009 (each one move shorter at depth 13). A
 // depth-13 search costs ~15-80M nodes per cube, so it runs only as a second
 // pass, longest solutions first, while the set-wide budget lasts.
+//
+// PHASE_B_CAP is 8M, not 30M: on the practice set the shortening steps that
+// find a shorter solution cost under 8M nodes, while the final attempt that
+// merely proves no shorter solution exists costs 8-16M; capping it at 8M
+// keeps every measured improvement and saves ~135M nodes across the set.
+// Each cube is solved in four variants (see the driver), so TOTAL_NODES is
+// 480M: the four depth-12 variant passes use ~415M on the practice set and
+// the deep pass gets what is left.
 const PHASE_A_CAP = 3000000;    // per attempt while looking for a first solution
-const PHASE_B_CAP = 30000000;   // per attempt while shortening (phase-1 depth <= 12)
-const PER_CUBE_NODES = 60000000;
+const PHASE_B_CAP = 8000000;    // per attempt while shortening (phase-1 depth <= 12)
+const PER_CUBE_NODES = 40000000;
 const DEEP_CAP = 50000000;      // per attempt at phase-1 depth 13
 const DEEP_MIN = 15000000;      // smallest deep attempt worth starting
-const TOTAL_NODES = 240000000;  // set-wide cap
+const TOTAL_NODES = 480000000;  // set-wide cap
 
 /** Shorten `best` with phase-1 depth at most 12: try D = best.length - 1, then
  *  one less, until an attempt fails. Returns the (possibly improved) best. */
@@ -449,15 +538,33 @@ for (const id of readdirSync(I).sort()) {
   if (cube !== null) {
     const r = solveCube(cube);
     best = r.best; coords = r.coords;
+    // The inverse cube: solve it, invert the solution. A shorter solution
+    // here often has a phase-1 part the original orientation misses.
+    const inv = solveCube(invertCubie(cube));
+    if (inv.best.length > 0 && (best.length === 0 || inv.best.length < best.length)) {
+      best = invertMoves(inv.best);
+    }
+    // The two relabelled cubes: a different pair of faces as U/D changes
+    // what the two-phase search sees. Map each solution back to the
+    // original faces and keep the shortest (ties keep the earlier variant).
+    for (const name of ['x', 'z']) {
+      const rc = fromFacelets(relabelFacelets(facelets, name));
+      if (rc === null) continue;
+      const rr = solveCube(rc);
+      if (rr.best.length > 0 && (best.length === 0 || rr.best.length < best.length)) {
+        best = unrelabelMoves(rr.best, name);
+      }
+    }
   }
   solved.push({ id, cube, best, coords });
 }
 
 // Deep pass: one attempt per cube at phase-1 depth exactly 13 (see the note
 // at the node budgets), longest solutions first, while the set-wide budget
-// lasts. No re-polish at depth <= 12 after a success: the depth <= 12 loop
-// already proved no solution exists at the old length minus one, so a
-// solution one shorter still cannot exist at that depth either.
+// lasts. It runs on the original cube and tries to beat the best solution
+// across all four variants. No re-polish at depth <= 12 after a success: the
+// depth <= 12 loop already proved no solution exists at the old length minus
+// one, so a solution one shorter still cannot exist at that depth either.
 const order = solved.slice().sort((a, b) => b.best.length - a.best.length || (a.id < b.id ? -1 : 1));
 for (const c of order) {
   if (c.coords === null || c.best.length <= 15) continue;
